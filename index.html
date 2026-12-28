@@ -8,23 +8,23 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<title>中药识图</title>
+<title>中药识图 V2.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eff3ed;color:#213c30;font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:580px;margin:auto;padding:max(26px,env(safe-area-inset-top)) 20px max(32px,env(safe-area-inset-bottom))}h1{font-size:30px;letter-spacing:1px;margin:10px 0 6px}h2{font-size:20px;margin:0 0 12px}p{line-height:1.65;margin:8px 0}.sub{font-size:14px;color:#65766c;margin-bottom:22px}.card{background:#fff;border:1px solid #dce6dc;border-radius:19px;padding:20px;margin-bottom:14px;box-shadow:0 4px 18px #243d3208}.statusrow{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px}.pill{background:#e4eee4;color:#315f45;border-radius:20px;padding:8px 11px;font-weight:600}.muted{color:#68796e;font-size:13px}.upload{min-height:180px;display:flex;align-items:center;justify-content:center;text-align:center;border:2px dashed #d0ddcf;background:#f8faf7;border-radius:14px;margin:16px 0;padding:17px}.upload img{max-width:100%;max-height:260px;object-fit:contain;border-radius:10px}button{background:#32634d;color:white;width:100%;border:0;border-radius:12px;padding:15px;font:600 16px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer}button:disabled{opacity:.45;cursor:default}.secondary{background:#edf3eb;color:#315941;margin-top:10px}.result{padding:16px}.result img{width:100%;max-height:280px;object-fit:contain;background:#f4f5f2;border-radius:12px}.result h2{font-size:24px;margin:8px 0}.tag{font-size:12px;color:#53765c;font-weight:600}.error{color:#a13527}.foot{font-size:12px;color:#6b7b70;text-align:center;line-height:1.65;margin:20px 0}input[hidden],img[hidden],div[hidden]{display:none!important}
-</style>
+.match-frame{position:relative;display:inline-block;max-width:100%;line-height:0;margin:auto}.match-frame img{display:block;width:auto;max-width:100%;height:auto;max-height:280px;object-fit:contain}.match-box{position:absolute;border:2px solid #d88c31;box-shadow:0 0 0 1px #fff;pointer-events:none}.match-wrap{text-align:center}.match-label{font-size:12px;color:#986124;margin:6px 0 0}</style>
 </head>
 <body><main>
-<h1>中药识图</h1><div class="sub">从自己的图库检索原图</div>
+<h1>中药识图 <span class="muted">V2.0</span></h1><div class="sub">从自己的图库检索原图</div>
 <section class="card">
 <div class="statusrow"><span id="count" class="pill">正在读取图库</span><span id="offline" class="muted">检查离线状态…</span></div>
-<div class="upload"><div id="placeholder"><strong>选择一张药材截图</strong><p class="muted">完整图片，不必包含名称</p></div><img id="preview" alt="待匹配图片" hidden></div>
+<div class="upload"><div id="placeholder"><strong>选择一张药材截图</strong><p class="muted">完整图或原图的局部截图，无需药名</p></div><img id="preview" alt="待匹配图片" hidden></div>
 <input hidden type="file" id="query" accept="image/*">
-<button id="search" disabled>从相册选择图片</button>
+<button id="search" disabled>选择完整图或局部截图</button>
 <div id="message" aria-live="polite" class="muted" style="margin-top:12px">正在启动…</div>
 </section>
 <div id="results" aria-live="polite"></div>
 <section class="card">
-<h2>我的图库</h2><p class="muted">首次使用请从「文件」选择 herbs.zip。图库会保存在当前设备，不会上传到服务器。</p>
+<h2>我的图库</h2><p class="muted">首次使用请从「文件」选择 herbs.zip。升级后原图库可继续使用，首次启动会重新建立索引。图库会保存在当前设备，不会上传到服务器。</p>
 <input hidden type="file" id="zip" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream">
 <button class="secondary" id="import" disabled>导入图库 ZIP</button>
 </section>
@@ -33,9 +33,27 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-let db, library = [], busy = true, previewURL, resultURLs = [];
+let db, library = [], busy = true, previewURL, resultURLs = [], worker, indexReady=false, seq=0, pending=new Map();
+function startWorker(){
+ if(worker)worker.terminate();
+ pending=new Map();worker=new Worker('./matcher-worker.js');
+ worker.onmessage=e=>{const m=e.data,p=pending.get(m.id);if(!p)return;pending.delete(m.id);m.type==='error'?p.reject(new Error(m.message)):p.resolve(m);};
+ worker.onerror=e=>{for(const p of pending.values())p.reject(new Error('识别模块启动失败，请联网刷新新版网页'));pending.clear();};
+}
+function rpc(type,extra={},transfer=[]){return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});worker.postMessage({type,id,...extra},transfer);});}
+function matchRGB(img){const scale=384/Math.max(img.naturalWidth,img.naturalHeight), w=Math.max(1,Math.round(img.naturalWidth*scale)),h=Math.max(1,Math.round(img.naturalHeight*scale)),c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.fillStyle='white';ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);const a=ctx.getImageData(0,0,w,h).data,out=new Uint8Array(w*h*3);for(let i=0,j=0;i<a.length;i+=4){out[j++]=a[i];out[j++]=a[i+1];out[j++]=a[i+2];}return {w,h,buffer:out.buffer};}
+async function refreshIndex(){
+ indexReady=false;startWorker();await rpc('reset');
+ for(let i=0;i<library.length;i++){
+   const img=await imageFrom(library[i].image),rgb=matchRGB(img);
+   await rpc('add',rgb,[rgb.buffer]);
+   if(i%8===0)msg('正在准备局部识别图库 '+(i+1)+' / '+library.length+'…');
+ }
+ msg('正在生成局部特征索引…');await rpc('build');indexReady=true;msg('图库已就绪，可以识别局部截图。');
+}
+
 const msg = (text, error=false) => { $('message').textContent=text; $('message').className=error?'muted error':'muted'; };
-function controls(){ $('import').disabled=busy; $('search').disabled=busy||!library.length; $('count').textContent=library.length?'已导入 '+library.length+' 张':'尚未导入图库'; }
+function controls(){ $('import').disabled=busy; $('search').disabled=busy||!library.length||!indexReady; $('count').textContent=library.length?'已导入 '+library.length+' 张':'尚未导入图库'; }
 function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open('herbsearch-private-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('data');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function getStored(){return new Promise((resolve,reject)=>{const req=db.transaction('data','readonly').objectStore('data').get('library');req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});}
 function saveStored(items){return new Promise((resolve,reject)=>{const tx=db.transaction('data','readwrite');tx.objectStore('data').put(items,'library');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('无法保存图库'));});}
@@ -92,20 +110,22 @@ async function importFile(file){
    if(i%6===0)await new Promise(r=>setTimeout(r,0));
   }
   msg('正在保存到本机…');await saveStored(items);library=items;clearResults();
-  msg('已保存 '+items.length+' 张图片。可以开始识别。');
+  await refreshIndex();
   try{await navigator.storage?.persist?.();}catch{}
- }catch(e){msg('导入失败：'+e.message+'。原图库未替换。',true);}finally{busy=false;controls();$('zip').value='';}
+ }catch(e){msg('导入或索引失败：'+e.message+'，请重试。',true);if(library.length){try{await refreshIndex();}catch{}}}finally{busy=false;controls();$('zip').value='';}
 }
-function render(matches){clearResults();matches.forEach((item,i)=>{const card=document.createElement('section');card.className='card result';const tag=document.createElement('div');tag.className='tag';tag.textContent=i===0?'最相似的图片':'其他候选 '+(i+1);const title=document.createElement('h2');title.textContent=item.name;const img=document.createElement('img');const url=URL.createObjectURL(item.image);resultURLs.push(url);img.src=url;img.alt=item.name;const p=document.createElement('p');p.className='muted';p.textContent='图像差异值 '+item.score.toFixed(2)+'（越小越相似）';card.append(tag,title,img,p);$('results').append(card);});}
+function render(matches){clearResults();matches.forEach((item,i)=>{const card=document.createElement('section');card.className='card result';const tag=document.createElement('div');tag.className='tag';tag.textContent=i===0?'最相似的图片':'其他候选 '+(i+1);const title=document.createElement('h2');title.textContent=item.name;const img=document.createElement('img');const url=URL.createObjectURL(item.image);resultURLs.push(url);img.src=url;img.alt=item.name;const p=document.createElement('p');p.className='muted';p.textContent='区域差异值 '+item.score.toFixed(2)+'（越小越接近；不是概率）';const wrap=document.createElement('div');wrap.className='match-wrap';const frame=document.createElement('div');frame.className='match-frame';frame.append(img);wrap.append(frame);
+ if((item.votes>0||item.template)&&item.bounds&&item.score<23){const [x,y,w,h]=item.bounds;if(w*h<.92){const b=document.createElement('div');b.className='match-box';b.style.left=(100*Math.max(0,x))+'%';b.style.top=(100*Math.max(0,y))+'%';b.style.width=(100*Math.min(1-Math.max(0,x),w+Math.min(0,x)))+'%';b.style.height=(100*Math.min(1-Math.max(0,y),h+Math.min(0,y)))+'%';frame.append(b);const l=document.createElement('p');l.className='match-label';l.textContent='橙框：估计的截图对应区域';wrap.append(l);}}
+ card.append(tag,title,wrap,p);$('results').append(card);});}
 async function match(file){if(!file||busy||!library.length)return;busy=true;controls();msg('正在匹配…');clearResults();
- try{const img=await imageFrom(file),fp=fingerprint(img);if(previewURL)URL.revokeObjectURL(previewURL);previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;$('placeholder').hidden=true;const matches=library.map(o=>({...o,score:distance(fp,o.fp)})).sort((a,b)=>a.score-b.score);render(matches.slice(0,3));msg('匹配完成，请核对原图。');}
- catch(e){msg('读取失败，请选择普通 PNG / JPG 截图。',true);}finally{busy=false;controls();$('query').value='';}
+ try{const img=await imageFrom(file);if(previewURL)URL.revokeObjectURL(previewURL);previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;$('placeholder').hidden=true;const rgb=matchRGB(img), res=await rpc('query',rgb,[rgb.buffer]),matches=res.matches.map(m=>({...library[m.i],...m}));render(matches);const margin=matches[1]?matches[1].score-matches[0].score:99;msg(matches[0].score>23||margin<3?'匹配依据不足或候选相近，请核对前三张，或换一张更大且清晰的截图。':'匹配完成，请核对原图及对应区域。');}
+ catch(e){msg('识别失败：'+e.message+'，请重试或选择普通 PNG / JPG 截图。',true);}finally{busy=false;controls();$('query').value='';}
 }
 $('import').onclick=()=>$('zip').click();$('zip').onchange=()=>importFile($('zip').files[0]);
 $('search').onclick=()=>$('query').click();$('query').onchange=()=>match($('query').files[0]);
 async function setup(){
- try{db=await openDB();library=await getStored();msg(library.length?'图库已就绪。':'请先导入 herbs.zip。');busy=false;controls();}
- catch(e){msg('无法读取设备存储，请退出无痕浏览并重试。',true);$('count').textContent='存储读取失败';}
+ try{db=await openDB();library=await getStored();if(library.length)await refreshIndex();else msg('请先导入 herbs.zip。');busy=false;controls();}
+ catch(e){msg('无法准备图库：'+e.message+'。请联网刷新或重新导入。',true);busy=false;controls();$('search').disabled=true;}
  if(!('serviceWorker' in navigator)){ $('offline').textContent='需 HTTPS 才能启用离线';return;}
  try{await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;
   if(navigator.serviceWorker.controller)$('offline').textContent='离线网页已就绪';

@@ -1,6 +1,6 @@
-const CACHE='herbsearch-shell-v1';
-const SHELL=['./','./index.html','./manifest.json','./icon-192.png','./icon-512.png'];
-self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(SHELL);await self.skipWaiting();})()));
+const CACHE='herbsearch-shell-v2';
+const SHELL=['./','./index.html','./manifest.json','./icon-192.png','./icon-512.png','./matcher.js','./matcher-worker.js'];
+self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(SHELL.map(path=>new Request(path,{cache:"reload"})));await self.skipWaiting();})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys()){if(key.startsWith('herbsearch-shell-')&&key!==CACHE)await caches.delete(key);}await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{
  if(event.request.method!=='GET'||new URL(event.request.url).origin!==self.location.origin)return;
